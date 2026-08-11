@@ -1,0 +1,580 @@
+---
+title: "Regression Analysis: Household Expenditure and Podcast Listening"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+---
+
+
+
+# Part 1: Household expenditure
+
+This analysis examines weekly household expenditure data from England, with a particular focus on understanding the factors associated with food expenditure. The analysis considers household characteristics such as size, housing costs, vehicle ownership, alcohol expenditure, and debt payments. Special attention is given to whether the relationship between alcohol expenditure and food expenditure differs across households with varying levels of debt.
+
+
+```{r setup, message = FALSE, warning = FALSE}
+
+library(tidyverse)
+library(emmeans)
+library(kableExtra)
+options(width = 110)
+```
+
+
+## Data dictionary
+
+```{r q1-data-dictionary, message=FALSE, warning=FALSE}
+
+# Data dictionary (Part 1)
+
+q1_dict <- tibble(
+  Variable = c(
+    "HouseholdSize", "Kids", "Sex", "Vehicles",
+    "Food", "Housing", "Alcohol", "Debt", "income_category"
+  ),
+  Type = c(
+    "Numeric", "Numeric", "Categorical", "Numeric",
+    "Numeric", "Numeric", "Numeric", "Numeric", "Categorical"
+  ),
+  Description = c(
+    "Number of people in the household",
+    "Number of children in the household",
+    "Sex of the survey respondent",
+    "Number of vehicles owned by the household",
+    "Average weekly household food expenditure (£)",
+    "Average weekly accommodation expenditure (£) (e.g., rent/mortgage)",
+    "Average weekly alcohol expenditure (£)",
+    "Average weekly debt repayments (£) (excluding mortgages)",
+    "Household income category (Low / Medium / High)"
+  )
+)
+
+kable(q1_dict, caption = "Question 1 data dictionary: Household expenditure dataset") %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "hover"))
+```
+
+
+## Data loading and overview
+
+```{r load-data}
+
+hh <- read_csv("HouseholdExpenditure.csv")
+
+str(hh)
+summary(hh)
+```
+The dataset contains 4,097 households and 9 variables. Sex and income_category are categorical variables, while the remaining variables are numeric. The summary output shows a small amount of missing data (e.g., Kids and HouseholdSize each have 6 missing values, and Debt has 8), which will be checked and handled in the data preparation step.
+
+
+## Data integrity checks and preparation
+
+```{r integrity-checks}
+
+# Missing values
+colSums(is.na(hh))
+
+# Check for impossible negative expenditures
+hh %>%
+  summarise(
+    n_neg_food    = sum(Food < 0, na.rm = TRUE),
+    n_neg_housing = sum(Housing < 0, na.rm = TRUE),
+    n_neg_alcohol = sum(Alcohol < 0, na.rm = TRUE),
+    n_neg_debt    = sum(Debt < 0, na.rm = TRUE)
+  )
+
+# Convert categorical variables to factors
+hh <- hh %>%
+  mutate(
+    Sex = factor(Sex),
+    income_category = factor(income_category,
+                             levels = c("Low", "Medium", "High"))
+  )
+```  
+An initial data integrity check revealed a small amount of missing data in Kids, HouseholdSize, Sex, income_category, and Debt, while all other variables were complete. No impossible negative values were observed in any expenditure variables. Categorical variables were converted to factors to ensure correct handling in subsequent regression analysis.
+
+
+## Summary statistics
+
+```{r q1-summary-stats, message=FALSE, warning=FALSE}
+
+q1_summary <- hh %>%
+  summarise(
+    Mean_Food      = mean(Food, na.rm = TRUE),
+    SD_Food        = sd(Food, na.rm = TRUE),
+    Mean_Alcohol   = mean(Alcohol, na.rm = TRUE),
+    SD_Alcohol     = sd(Alcohol, na.rm = TRUE),
+    Mean_Debt      = mean(Debt, na.rm = TRUE),
+    SD_Debt        = sd(Debt, na.rm = TRUE),
+    Mean_Housing   = mean(Housing, na.rm = TRUE),
+    SD_Housing     = sd(Housing, na.rm = TRUE),
+    Mean_HHSize    = mean(HouseholdSize, na.rm = TRUE),
+    SD_HHSize      = sd(HouseholdSize, na.rm = TRUE)
+  ) %>%
+  pivot_longer(everything(),
+               names_to = "Statistic",
+               values_to = "Value")
+
+kable(q1_summary,
+      digits = 2,
+      caption = "Summary statistics for key household expenditure variables") %>%
+  kable_styling(full_width = FALSE,
+                bootstrap_options = c("striped", "hover"))
+```
+
+
+## Exploratory data analysis
+
+```{r eda-plots}
+
+base_theme <- theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    axis.title = element_text(face = "bold")
+  )
+
+# Distribution of weekly food expenditure
+ggplot(hh, aes(x = Food)) +
+  geom_histogram(
+    bins = 40,
+    fill = "#4C72B0",
+    colour = "white"
+  ) +
+  labs(
+    title = "Distribution of weekly food expenditure",
+    x = "Weekly food expenditure (£)",
+    y = "Number of households"
+  ) +
+  base_theme
+
+# Distribution of weekly alcohol expenditure
+ggplot(hh, aes(x = Alcohol)) +
+  geom_histogram(
+    bins = 40,
+    fill = "#55A868",
+    colour = "white"
+  ) +
+  labs(
+    title = "Distribution of weekly alcohol expenditure",
+    x = "Weekly alcohol expenditure (£)",
+    y = "Number of households"
+  ) +
+  base_theme
+
+# Distribution of weekly debt payments
+ggplot(hh, aes(x = Debt)) +
+  geom_histogram(
+    bins = 40,
+    fill = "#C44E52",
+    colour = "white"
+  ) +
+  labs(
+    title = "Distribution of weekly debt payments",
+    x = "Weekly debt payments (£)",
+    y = "Number of households"
+  ) +
+  base_theme
+
+# Food vs alcohol expenditure
+ggplot(hh, aes(x = Alcohol, y = Food)) +
+  geom_point(alpha = 0.2, colour = "grey30") +
+  geom_smooth(method = "lm", se = TRUE, colour = "#4C72B0") +
+  labs(
+    title = "Food expenditure vs alcohol expenditure",
+    x = "Weekly alcohol expenditure (£)",
+    y = "Weekly food expenditure (£)"
+  ) +
+  base_theme
+
+# Food vs debt payments
+ggplot(hh, aes(x = Debt, y = Food)) +
+  geom_point(alpha = 0.2, colour = "grey30") +
+  geom_smooth(method = "lm", se = TRUE, colour = "#C44E52") +
+  labs(
+    title = "Food expenditure vs debt payments",
+    x = "Weekly debt payments (£)",
+    y = "Weekly food expenditure (£)"
+  ) +
+  base_theme
+```  
+  
+The histograms indicate that weekly food and alcohol expenditures are approximately unimodal and only mildly right-skewed, with no evidence of extreme or implausible values. Weekly debt payments display a substantial mass at zero, corresponding to households with no regular debt repayments, alongside a unimodal distribution among positive values. This pattern indicates a zero-inflated distribution rather than extreme skewness. The zero values are substantively meaningful, as they represent households without debt obligations, and are therefore retained in the analysis rather than treated as outliers.
+
+The scatter plot of food expenditure against alcohol expenditure suggests a weak positive association, although variability remains substantial across all levels of alcohol spending. In contrast, food expenditure shows little evidence of a strong linear relationship with debt payments when considered in isolation. These exploratory patterns motivate the use of multiple regression to assess whether alcohol expenditure is associated with food spending after controlling for household characteristics, and whether debt moderates this relationship through an interaction effect.
+
+
+## Regression modelling
+
+To examine the effects of household characteristics on weekly food expenditure, multiple linear regression models were fitted. Alcohol and debt expenditures were mean-centred prior to modelling in order to facilitate interpretation of the interaction term and reduce non-essential multicollinearity.
+
+
+```{r model-fit}
+# Mean-centre alcohol and debt
+hh <- hh %>%
+  mutate(
+    Alcohol_c = Alcohol - mean(Alcohol, na.rm = TRUE),
+    Debt_c    = Debt    - mean(Debt, na.rm = TRUE)
+  )
+
+# Main-effects model
+m1_main <- lm(
+  Food ~ HouseholdSize + Kids + Sex + Vehicles + Housing +
+    Alcohol_c + Debt_c + income_category,
+  data = hh
+)
+
+# Interaction model
+m1_int <- lm(
+  Food ~ HouseholdSize + Kids + Sex + Vehicles + Housing +
+    Alcohol_c * Debt_c + income_category,
+  data = hh
+)
+
+summary(m1_main)
+summary(m1_int)
+
+# Model comparison
+anova(m1_main, m1_int)
+```
+### Main effects model
+
+A multiple linear regression model was first fitted to examine the effects of household characteristics on weekly food expenditure. Housing expenditure was strongly positively associated with food expenditure (β = 0.091, SE = 0.003, t = 26.24, p < .001), indicating that households with higher accommodation costs also tend to spend more on food.
+
+Alcohol expenditure was also positively associated with food expenditure (β = 0.388, SE = 0.062, t = 6.22, p < .001), suggesting that higher alcohol spending is associated with increased food spending when holding other variables constant (a £1 increase in weekly alcohol spending is associated with an average increase of approximately £0.39 in weekly food expenditure). In contrast, debt expenditure showed a small but statistically significant negative association with food expenditure (β = −0.049, SE = 0.010, t = −5.06, p < .001).
+
+Household size, number of children, sex of the respondent, and income category were not statistically significant predictors of food expenditure at the 5% significance level. Overall, the model explained approximately 15% of the variance in weekly food expenditure (adjusted R² = 0.152).
+
+
+### Alcohol × Debt interaction
+
+To assess whether the effect of alcohol expenditure on food expenditure differs across households with varying debt levels, an interaction between alcohol and debt expenditure was included in the regression model.
+
+The interaction term was not statistically significant (β = −0.0015, SE = 0.0031, t = −0.50, p = .62), indicating no evidence that the relationship between alcohol expenditure and food expenditure varies with household debt. This result was confirmed by a formal comparison of the main-effects and interaction models using an analysis of variance, which showed that including the interaction term did not significantly improve model fit (F(1, 4072) = 0.25, p = .62).
+
+Taken together, these results suggest that while alcohol expenditure is positively associated with food expenditure overall, this relationship appears consistent across households with different levels of debt payments.
+
+
+## Interpreting the Alcohol × Debt interaction
+
+To visualise whether the relationship between alcohol expenditure and food expenditure differs across households with varying debt levels, predicted values were generated from the interaction model at low, medium, and high levels of debt (corresponding to the 25th, 50th, and 75th percentiles of centred debt expenditure). All other variables were held constant at typical values.
+
+
+```{r interaction-interpretation}
+
+# Representative debt levels (25th, 50th, 75th percentiles)
+debt_q <- quantile(hh$Debt_c,
+                   probs = c(0.25, 0.50, 0.75),
+                   na.rm = TRUE)
+
+# Prediction grid
+pred_grid <- expand_grid(
+  Alcohol_c = seq(min(hh$Alcohol_c, na.rm = TRUE),
+                  max(hh$Alcohol_c, na.rm = TRUE),
+                  length.out = 60),
+  Debt_c = debt_q
+) %>%
+  mutate(
+    HouseholdSize = median(hh$HouseholdSize, na.rm = TRUE),
+    Kids          = median(hh$Kids, na.rm = TRUE),
+    Vehicles      = median(hh$Vehicles, na.rm = TRUE),
+    Housing       = median(hh$Housing, na.rm = TRUE),
+    Sex           = levels(hh$Sex)[1],
+    income_category = "Medium"
+  )
+
+# Predicted values with confidence intervals
+pred_ci <- predict(m1_int, newdata = pred_grid, interval = "confidence")
+
+pred_grid <- pred_grid %>%
+  mutate(
+    Food_hat = pred_ci[, "fit"],
+    Food_lo  = pred_ci[, "lwr"],
+    Food_hi  = pred_ci[, "upr"],
+    Debt_level = factor(
+      Debt_c,
+      labels = c("Low debt (25%)",
+                 "Medium debt (50%)",
+                 "High debt (75%)")
+    )
+  )
+
+# Interaction plot
+ggplot(pred_grid,
+       aes(x = Alcohol_c, y = Food_hat,
+           colour = Debt_level, fill = Debt_level)) +
+  geom_line() +
+  geom_ribbon(aes(ymin = Food_lo, ymax = Food_hi),
+              alpha = 0.15, colour = NA) +
+  labs(
+    x = "Alcohol expenditure (centred)",
+    y = "Predicted weekly food expenditure",
+    title = "Interaction between alcohol expenditure and debt",
+    subtitle = "Predicted values from multiple regression with 95% confidence intervals"
+  )
+```  
+  
+The predicted values indicate that food expenditure increases with alcohol expenditure across all three debt levels. However, the slopes of the lines are similar and the confidence intervals overlap substantially, suggesting that the relationship between alcohol and food expenditure does not differ meaningfully across households with low, medium, or high debt payments.
+
+This visual pattern is consistent with the regression results, which showed no statistically significant Alcohol × Debt interaction. Therefore, while alcohol expenditure is positively associated with food expenditure, this effect appears to be similar across households regardless of debt level.
+
+
+## Conclusion
+  
+Weekly food expenditure is positively associated with alcohol expenditure, even after controlling for household size, housing costs, vehicle ownership, sex, income category, and debt payments. Housing expenditure is also a strong positive predictor of food spending, while debt expenditure shows a small negative association. However, there is no evidence that the relationship between alcohol expenditure and food expenditure differs across households with different levels of debt. Both the interaction term and model comparison indicate that debt does not moderate the effect of alcohol on food spending. Overall, alcohol expenditure is associated with higher food expenditure, and this relationship appears consistent across households regardless of debt level.
+  
+  
+  
+  
+  
+  
+  
+  
+  
+# Part 2: Podcast listens
+
+this analysis analyses podcast performance data aggregated across multiple streaming platforms. The aim is to assess how podcast listenership varies with review activity, subscriber counts, and genre. In particular, the analysis explores whether engagement volume and audience size are associated with higher listens, and whether these relationships differ across podcast genres.
+
+
+## Data dictionary
+
+```{r q2-data-dictionary, message=FALSE, warning=FALSE}
+
+# Data dictionary (Part 2)
+
+q2_dict <- tibble(
+  Variable = c(
+    "daily.listens", "avg.review", "total.reviews",
+    "subscribers", "genre", "Platform"
+  ),
+  Type = c(
+    "Numeric", "Numeric", "Numeric",
+    "Numeric", "Categorical", "Categorical"
+  ),
+  Description = c(
+    "Average number of listens per day over the full time period",
+    "Average review score over the full time period (scale as recorded in the dataset)",
+    "Total number of reviews over the full time period",
+    "Number of subscribers (platform-level aggregation as recorded)",
+    "Podcast genre",
+    "Streaming platform"
+  )
+)
+
+kable(q2_dict, caption = "Question 2 data dictionary: Podcast listens dataset") %>%
+  kable_styling(full_width = FALSE, bootstrap_options = c("striped", "hover"))
+```
+
+
+## Data loading and overview
+
+```{r q2-load-data}
+
+podcasts <- read_csv("podcast_listens.csv")
+
+str(podcasts)
+summary(podcasts)
+```
+
+The dataset contains aggregated information on podcast performance across multiple streaming platforms, with each row representing a single podcast. Variables include average daily listens, average review score, total number of reviews, subscriber counts, and podcast genre. Summary statistics indicate substantial variation across key variables, motivating further exploratory and regression-based analysis.
+
+
+## Exploratory data analysis
+
+```{r q2-eda, message=FALSE, warning=FALSE}
+
+# Missing values in raw data
+colSums(is.na(podcasts))
+
+# Quick integrity checks 
+podcasts %>%
+  summarise(
+    n_neg_subscribers = sum(subscribers < 0, na.rm = TRUE),
+    min_avg_review    = min(avg.review, na.rm = TRUE),
+    max_avg_review    = max(avg.review, na.rm = TRUE),
+    n_avg_review_100  = sum(avg.review == 100, na.rm = TRUE),
+    n_zero_reviews    = sum(total.reviews == 0, na.rm = TRUE),
+    n_review100_and_zero = sum(avg.review == 100 & total.reviews == 0, na.rm = TRUE)
+  )
+
+# Convert categorical variables (no filtering)
+podcasts <- podcasts %>%
+  mutate(
+    Platform = factor(Platform),
+    genre    = factor(genre)
+  )
+
+# Distributions (raw data)
+
+ggplot(podcasts, aes(x = daily.listens)) +
+  geom_histogram(bins = 40, fill = "steelblue", colour = "white") +
+  labs(
+    title = "Distribution of average daily podcast listens",
+    x = "Average daily listens",
+    y = "Number of podcasts"
+  )
+
+ggplot(podcasts, aes(x = total.reviews)) +
+  geom_histogram(bins = 40, fill = "steelblue", colour = "white") +
+  labs(
+    title = "Distribution of total number of reviews",
+    x = "Total number of reviews",
+    y = "Number of podcasts"
+  )
+
+ggplot(podcasts, aes(x = avg.review)) +
+  geom_histogram(bins = 40, fill = "steelblue", colour = "white") +
+  labs(
+    title = "Distribution of average review score",
+    x = "Average review score",
+    y = "Number of podcasts"
+  )
+
+
+ggplot(podcasts, aes(x = total.reviews, y = daily.listens)) +
+  geom_point(alpha = 0.25) +
+  geom_smooth(method = "lm", se = TRUE) +
+  labs(
+    title = "Podcast listens vs total number of reviews",
+    x = "Total number of reviews",
+    y = "Average daily listens"
+  )
+
+ggplot(podcasts, aes(x = avg.review, y = daily.listens)) +
+  geom_point(alpha = 0.25) +
+  geom_smooth(method = "lm", se = TRUE) +
+  labs(
+    title = "Podcast listens vs average review score",
+    x = "Average review score",
+    y = "Average daily listens"
+  )
+```
+
+Initial exploration reveals that average daily listens are moderately concentrated, while total reviews show a spike at zero, corresponding to podcasts with no reviews. Average review scores include a small number of extreme values at 100, which occur exclusively for podcasts with zero reviews. Given that podcast ratings are typically reported on a bounded scale (e.g. 1–5 stars), and that an average score is undefined in the absence of reviews, these values are likely placeholders or miscoded entries rather than meaningful ratings. A single negative subscriber value was also observed, which is implausible in practice.
+
+Rather than removing entire observations, these implausible values were treated as missing to preserve the dataset structure while preventing distortion of subsequent analyses.
+
+
+## Data preparation for modelling
+
+```{r q2-clean-data, message=FALSE, warning=FALSE}
+
+# Data preparation for modelling
+
+podcasts_model <- podcasts %>%
+  mutate(
+    subscribers = ifelse(subscribers < 0, NA, subscribers),
+    avg.review  = ifelse(avg.review == 100, NA, avg.review)
+  )
+```
+
+## Summary statistics
+
+```{r q2-summary-stats, message=FALSE, warning=FALSE}
+
+q2_summary <- podcasts_model %>%
+  summarise(
+    Mean_Listens     = mean(daily.listens, na.rm = TRUE),
+    SD_Listens       = sd(daily.listens, na.rm = TRUE),
+    Mean_Reviews     = mean(total.reviews, na.rm = TRUE),
+    SD_Reviews       = sd(total.reviews, na.rm = TRUE),
+    Mean_ReviewScore = mean(avg.review, na.rm = TRUE),
+    SD_ReviewScore   = sd(avg.review, na.rm = TRUE),
+    Mean_Subscribers = mean(subscribers, na.rm = TRUE),
+    SD_Subscribers   = sd(subscribers, na.rm = TRUE)
+  ) %>%
+  pivot_longer(everything(),
+               names_to = "Statistic",
+               values_to = "Value")
+
+kable(q2_summary,
+      digits = 2,
+      caption = "Summary statistics for key podcast performance variables") %>%
+  kable_styling(full_width = FALSE,
+                bootstrap_options = c("striped", "hover"))
+```  
+
+
+## Regression modelling
+
+### Model 1: Reviews and ratings
+
+```{r q2-model-reviews}
+
+# Model 1: Reviews and ratings
+
+m2_reviews <- lm(
+  daily.listens ~ avg.review + total.reviews,
+  data = podcasts_model
+)
+
+summary(m2_reviews)
+```
+The regression model indicates a statistically significant positive association between the total number of reviews and average daily listens (p < 0.001), suggesting that podcasts with more reviews tend to receive more listens on average. In contrast, the effect of average review score is weak and not statistically significant, indicating that higher ratings alone are not strongly associated with increased listenership once the number of reviews is accounted for.
+
+Overall, these results suggest that engagement volume (number of reviews) is a stronger predictor of podcast listens than review sentiment (average score).
+
+
+### Model 2: Genre differences
+
+```{r q2-model-genres}
+
+# Model 2: Genre differences
+
+m2_genre <- lm(
+  daily.listens ~ avg.review + total.reviews + genre,
+  data = podcasts_model
+)
+
+summary(m2_genre)
+```
+
+After controlling for review score and total number of reviews, podcast genre shows a statistically significant effect on average daily listens (overall model F-test, p < 0.001). This indicates that listenership differs systematically across genres, beyond what can be explained by reviews alone.
+
+Several genre coefficients differ significantly from the reference category (the first genre level in the dataset), suggesting that genre plays an important role in determining podcast popularity.
+
+
+### Model 3: Subscribers × Genre interaction
+
+```{r q2-model-subscribers}
+
+# Model 3: Subscribers × Genre interaction
+
+m2_subs_int <- lm(
+  daily.listens ~ avg.review + total.reviews + subscribers * genre,
+  data = podcasts_model
+)
+
+summary(m2_subs_int)
+```
+
+
+### Model comparison
+
+```{r q2-model-compare}
+# Main-effects model for comparison
+
+m2_subs_main <- lm(
+  daily.listens ~ avg.review + total.reviews + subscribers + genre,
+  data = podcasts_model
+)
+
+anova(m2_subs_main, m2_subs_int)
+```
+Subscriber count is positively associated with average daily listens (p < 0.001), indicating that podcasts with more subscribers tend to receive more listens. The interaction between subscribers and genre is statistically significant (p < 0.05), suggesting that the strength of the relationship between subscribers and listens varies across genres.
+
+This implies that subscriber growth translates into increased listens more strongly for some genres than others, highlighting meaningful heterogeneity in audience engagement patterns.
+
+
+## Conclusion
+
+Overall, podcast listenership is driven primarily by engagement volume rather than sentiment alone. Total reviews and subscriber counts exhibit strong positive associations with average daily listens, while average review score, although statistically significant, has only a small practical effect.
+
+Genre plays a substantial role in shaping listenership, and the impact of subscribers on listens differs across genres, indicating heterogeneous audience engagement patterns. Overall, these findings suggest that scale and engagement breadth, rather than ratings alone, are the dominant factors associated with podcast popularity.
+
+
+
+
+
+
+
+
